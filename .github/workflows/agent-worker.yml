@@ -1,0 +1,62 @@
+name: Agent 1 - Worker
+
+on:
+  issues:
+    types: [labeled]
+  workflow_dispatch:
+    inputs:
+      issue_number:
+        description: 'Issue number to implement'
+        required: true
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+  actions: write
+
+jobs:
+  worker:
+    if: >
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'issues' && github.event.label.name == 'ready-for-worker')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Setup Gemini CLI
+        run: npm install -g @google/gemini-cli
+
+      - name: Run Worker Agent
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git config user.name "Agent-Worker"
+          git config user.email "worker@github-actions.local"
+
+          ISSUE_NUM="${{ github.event.inputs.issue_number }}"
+          if [ -z "$ISSUE_NUM" ]; then
+            ISSUE_NUM="${{ github.event.issue.number }}"
+          fi
+
+          BRANCH_NAME="feat/issue-$ISSUE_NUM"
+          git checkout -b "$BRANCH_NAME"
+
+          gemini --yolo -p "คุณคือ Agent 1 (Worker) อ่านกฎใน AGENTS.md, ARCHITECTURE.md และอ่านสเปกงานจาก gh issue view $ISSUE_NUM จากนั้นลงมือแก้ไขหรือสร้างไฟล์โค้ดตามสเปกอย่างเคร่งครัด (ห้ามแก้ไข ROADMAP.md)"
+
+          if [[ -n $(git status -s) ]]; then
+            git add .
+            git commit -m "feat: implement specs from issue #$ISSUE_NUM"
+            git push -u origin "$BRANCH_NAME"
+
+            PR_URL=$(gh pr create --title "Resolve #$ISSUE_NUM" --body "### Work Report\n- ดำเนินการตามสเปกใน Issue #$ISSUE_NUM เรียบร้อยแล้ว" --label "needs-review")
+            PR_NUM=$(basename "$PR_URL")
+
+            gh issue edit "$ISSUE_NUM" --remove-label "ready-for-worker"
+            gh workflow run agent-architect.yml -f mode=review -f target_number="$PR_NUM"
+          else
+            gh issue comment "$ISSUE_NUM" --body "ไม่พบการเปลี่ยนแปลงของไฟล์โค้ด กรุณาตรวจสอบสเปกอีกครั้ง"
+          fi
